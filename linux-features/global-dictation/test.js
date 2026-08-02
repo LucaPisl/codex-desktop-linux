@@ -18,6 +18,7 @@ const {
 } = require("../../scripts/patches/engine.js");
 const {
   applyLinuxGlobalDictationMainProcessPatch,
+  applyLinuxGlobalDictationWebviewGatePatch,
   descriptors,
 } = require("./patch.js");
 
@@ -184,6 +185,10 @@ test("global dictation stays disabled until selected", () => {
     const loaded = loadLinuxFeaturePatchDescriptors({ featuresRoot });
     assert.deepEqual(loaded.map((descriptor) => descriptor.id), [
       "feature:global-dictation:linux-global-dictation-main-process",
+      "feature:global-dictation:webview-app-runtime-gate",
+      "feature:global-dictation:webview-keyboard-shortcuts-gate",
+      "feature:global-dictation:webview-settings-visibility-gate",
+      "feature:global-dictation:webview-voice-settings-gate",
     ]);
     assert.equal(loaded[0].ciPolicy, "optional");
   } finally {
@@ -206,6 +211,23 @@ test("main patch enables Linux and preserves the other platform gates", () => {
   );
   assert.doesNotMatch(patched, /return _A\(n,t\)/);
   assert.doesNotMatch(patched, /await k7\(`xdotool`/);
+});
+
+test("webview patch enables the selected feature on Linux without changing other gates", () => {
+  const source = [
+    "let a=gate(`1244621283`),b=gate(`4100906017`);",
+    "let c=otherGate(`1244621283`),d=otherGate(`999`);",
+  ].join("");
+  const patched = applyLinuxGlobalDictationWebviewGatePatch(source);
+
+  assert.notEqual(patched, source);
+  assert.equal(applyLinuxGlobalDictationWebviewGatePatch(patched), patched);
+  assert.equal(
+    patched.match(/navigator\.userAgent\.includes\(`Linux`\)/g)?.length,
+    2,
+  );
+  assert.match(patched, /b=gate\(`4100906017`\)/);
+  assert.match(patched, /d=otherGate\(`999`\)/);
 });
 
 test("main patch handles dollar signs in minified identifiers", () => {
@@ -375,9 +397,18 @@ test("portal failure tears down the existing lifecycle without dropping other pl
   assert.match(patched, /onUnavailable:t=>\{this\.handleLinuxHotkeyUnavailable\(`toggle`,t\)\}/);
 });
 
-test("feature descriptor stays limited to the main bundle", () => {
-  assert.equal(descriptors.length, 1);
+test("feature descriptors cover the main process and every dictation gate surface", () => {
+  assert.equal(descriptors.length, 5);
   assert.equal(descriptors[0].phase, "main-bundle");
+  assert.deepEqual(
+    descriptors.slice(1).map(({ phase, pattern }) => [phase, pattern.source]),
+    [
+      ["webview-asset", "^app-initial-[^.]+\\.js$"],
+      ["webview-asset", "^keyboard-shortcuts-settings-[^.]+\\.js$"],
+      ["webview-asset", "^use-visible-settings-sections-[^.]+\\.js$"],
+      ["webview-asset", "^voice-settings-[^.]+\\.js$"],
+    ],
+  );
 });
 
 test("X11 release watcher exits when a required modifier is released", () => {

@@ -16,8 +16,10 @@ use zbus::{
 const PORTAL_SERVICE: &str = "org.freedesktop.portal.Desktop";
 const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
 const SHORTCUTS_INTERFACE: &str = "org.freedesktop.portal.GlobalShortcuts";
+const HOST_REGISTRY_INTERFACE: &str = "org.freedesktop.host.portal.Registry";
 const REQUEST_INTERFACE: &str = "org.freedesktop.portal.Request";
 const REMOTE_DESKTOP_INTERFACE: &str = "org.freedesktop.portal.RemoteDesktop";
+const APP_ID: &str = "codex-desktop";
 const SHORTCUT_ID: &str = "global-dictation";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const DEVICE_KEYBOARD: u32 = 1;
@@ -212,6 +214,7 @@ async fn run_portal(trigger: &str) -> Result<()> {
 }
 
 async fn run_portal_on(connection: &Connection, trigger: &str) -> Result<()> {
+    register_host_app(connection).await?;
     let proxy = Proxy::new(connection, PORTAL_SERVICE, PORTAL_PATH, SHORTCUTS_INTERFACE)
         .await
         .context("GlobalShortcuts portal is unavailable")?;
@@ -284,6 +287,23 @@ async fn run_portal_on(connection: &Connection, trigger: &str) -> Result<()> {
         close_session(connection, &session).await;
     }
     close_session(connection, &session).await;
+    Ok(())
+}
+
+async fn register_host_app(connection: &Connection) -> Result<()> {
+    let proxy = Proxy::new(
+        connection,
+        PORTAL_SERVICE,
+        PORTAL_PATH,
+        HOST_REGISTRY_INTERFACE,
+    )
+    .await
+    .context("host portal registry is unavailable")?;
+    let options: HashMap<&str, Value<'_>> = HashMap::new();
+    let _: () = proxy
+        .call("Register", &(APP_ID, options))
+        .await
+        .context("failed to register codex-desktop with the host portal")?;
     Ok(())
 }
 
@@ -630,9 +650,9 @@ mod tests {
 
     use super::{
         bind_shortcut, create_session, parse_args, paste_through_portal, portal_key,
-        portal_trigger, request_path, signal_matches, DEVICE_KEYBOARD, KEYSYM_CONTROL_L, KEYSYM_V,
-        KEY_PRESSED, KEY_RELEASED, PORTAL_PATH, PORTAL_SERVICE, REQUEST_INTERFACE,
-        SHORTCUTS_INTERFACE, SHORTCUT_ID,
+        portal_trigger, request_path, run_portal_on, signal_matches, DEVICE_KEYBOARD,
+        KEYSYM_CONTROL_L, KEYSYM_V, KEY_PRESSED, KEY_RELEASED, PORTAL_PATH, PORTAL_SERVICE,
+        REQUEST_INTERFACE, SHORTCUTS_INTERFACE, SHORTCUT_ID,
     };
 
     const TEST_SESSION: &str = "/org/freedesktop/portal/desktop/session/test/global_dictation";
@@ -670,11 +690,13 @@ mod tests {
     #[derive(Clone, Default)]
     struct FakePortal {
         trigger: Arc<Mutex<Option<String>>>,
+        registered_app: Arc<Mutex<Option<String>>>,
+        require_registration: bool,
     }
 
     #[zbus::interface(name = "org.freedesktop.portal.GlobalShortcuts")]
     impl FakePortal {
-        #[zbus(property)]
+        #[zbus(property, name = "version")]
         fn version(&self) -> u32 {
             2
         }
@@ -685,6 +707,13 @@ mod tests {
             #[zbus(header)] header: Header<'_>,
             #[zbus(connection)] connection: &Connection,
         ) -> zbus::fdo::Result<OwnedObjectPath> {
+            if self.require_registration
+                && self.registered_app.lock().unwrap().as_deref() != Some("codex-desktop")
+            {
+                return Err(zbus::fdo::Error::AccessDenied(
+                    "host app was not registered before CreateSession".to_string(),
+                ));
+            }
             let handle = request_handle(&header, &options)?;
             let mut results = HashMap::new();
             results.insert(
@@ -745,6 +774,23 @@ mod tests {
             );
             emit_response(connection, &handle, 0, results).await?;
             Ok(handle)
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct FakeRegistry {
+        registered_app: Arc<Mutex<Option<String>>>,
+    }
+
+    #[zbus::interface(name = "org.freedesktop.host.portal.Registry")]
+    impl FakeRegistry {
+        async fn register(
+            &self,
+            app_id: String,
+            _options: HashMap<String, OwnedValue>,
+        ) -> zbus::fdo::Result<()> {
+            *self.registered_app.lock().unwrap() = Some(app_id);
+            Ok(())
         }
     }
 
@@ -927,6 +973,46 @@ mod tests {
         assert_eq!(
             request_path(":1.204", "dictation_1"),
             "/org/freedesktop/portal/desktop/request/1_204/dictation_1"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn registers_the_host_app_before_creating_a_global_shortcuts_session() {
+        let bus = TestBus::start();
+        let registered_app = Arc::new(Mutex::new(None));
+        let portal = FakePortal {
+            registered_app: registered_app.clone(),
+            require_registration: true,
+            ..Default::default()
+        };
+        let registry = FakeRegistry {
+            registered_app: registered_app.clone(),
+        };
+        let server = Builder::address(bus.address.as_str())
+            .unwrap()
+            .name(PORTAL_SERVICE)
+            .unwrap()
+            .serve_at(PORTAL_PATH, portal)
+            .unwrap()
+            .build()
+            .await
+            .unwrap();
+        server
+            .object_server()
+            .at(PORTAL_PATH, registry)
+            .await
+            .unwrap();
+        let client = Builder::address(bus.address.as_str())
+            .unwrap()
+            .build()
+            .await
+            .unwrap();
+
+        run_portal_on(&client, "CTRL+ALT+d").await.unwrap();
+
+        assert_eq!(
+            registered_app.lock().unwrap().as_deref(),
+            Some("codex-desktop")
         );
     }
 

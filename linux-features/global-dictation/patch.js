@@ -2,6 +2,7 @@
 
 const PATCH_MARKER = "codex-linux-global-dictation-v2";
 const IDENT = "[A-Za-z_$][\\w$]*";
+const LINUX_WEBVIEW_GATE = "navigator.userAgent.includes(`Linux`)";
 
 function warn(message) {
   console.warn(`WARN: ${message} - skipping Linux global dictation patch`);
@@ -381,6 +382,21 @@ function applyLinuxGlobalDictationMainProcessPatch(source) {
   }
 }
 
+function applyLinuxGlobalDictationWebviewGatePatch(source) {
+  const patched = source.replace(
+    /([A-Za-z_$][\w$]*)\(`1244621283`\)(?!\|\|navigator\.userAgent\.includes\(`Linux`\))/g,
+    `($1(\`1244621283\`)||${LINUX_WEBVIEW_GATE})`,
+  );
+  if (
+    patched !== source ||
+    source.includes(`\`1244621283\`)||${LINUX_WEBVIEW_GATE}`)
+  ) {
+    return patched;
+  }
+  warn("global dictation webview gate was not found");
+  return source;
+}
+
 const descriptors = [
   {
     id: "linux-global-dictation-main-process",
@@ -388,9 +404,46 @@ const descriptors = [
     order: 145,
     apply: applyLinuxGlobalDictationMainProcessPatch,
   },
+  {
+    id: "webview-app-runtime-gate",
+    phase: "webview-asset",
+    order: 20_530,
+    pattern: /^app-initial-[^.]+\.js$/,
+    missingDescription: "global dictation app runtime bundle",
+    skipDescription: "Linux global dictation app runtime gate patch",
+    apply: applyLinuxGlobalDictationWebviewGatePatch,
+  },
+  {
+    id: "webview-keyboard-shortcuts-gate",
+    phase: "webview-asset",
+    order: 20_540,
+    pattern: /^keyboard-shortcuts-settings-[^.]+\.js$/,
+    missingDescription: "global dictation keyboard shortcuts bundle",
+    skipDescription: "Linux global dictation keyboard shortcuts gate patch",
+    apply: applyLinuxGlobalDictationWebviewGatePatch,
+  },
+  {
+    id: "webview-settings-visibility-gate",
+    phase: "webview-asset",
+    order: 20_550,
+    pattern: /^use-visible-settings-sections-[^.]+\.js$/,
+    missingDescription: "global dictation settings visibility bundle",
+    skipDescription: "Linux global dictation settings visibility gate patch",
+    apply: applyLinuxGlobalDictationWebviewGatePatch,
+  },
+  {
+    id: "webview-voice-settings-gate",
+    phase: "webview-asset",
+    order: 20_560,
+    pattern: /^voice-settings-[^.]+\.js$/,
+    missingDescription: "global dictation voice settings bundle",
+    skipDescription: "Linux global dictation voice settings gate patch",
+    apply: applyLinuxGlobalDictationWebviewGatePatch,
+  },
 ];
 
 module.exports = {
   applyLinuxGlobalDictationMainProcessPatch,
+  applyLinuxGlobalDictationWebviewGatePatch,
   descriptors,
 };
